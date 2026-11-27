@@ -1,0 +1,161 @@
+//@version=6
+indicator("FS Mimic v3 (approximation)", overlay = true)
+
+// ---- Inputs ----
+atrLen    = input.int(10, "ATR length", minval = 1, group = "ST bands")
+multTight = input.float(4.3, "Tight band multiplier (blue)", minval = 0.1, step = 0.1, group = "ST bands")
+multWide  = input.float(5.0, "Wide band multiplier (red)", minval = 0.1, step = 0.1, group = "ST bands")
+
+mgLen = input.int(120, "McGinley length", minval = 1, group = "Cyan line")
+mgK   = input.float(0.6, "McGinley constant k (effective length = k x length)", minval = 0.1, step = 0.1, group = "Cyan line")
+
+maLen = input.int(1000, "Slow EMA length (magenta, verified)", minval = 2, group = "Magenta")
+
+mainMode = input.string("McGinley band flip", "Main Buy/Sell trigger (hypothesis)", options = ["McGinley band flip", "Tight ST flip", "Wide ST flip"], group = "Signals")
+mainBuf  = input.float(1.5, "McGinley band buffer (x ATR)", minval = 0.0, step = 0.1, group = "Signals")
+failBars = input.int(10, "Failed-signal window (bars)", minval = 1, group = "Signals")
+
+tgtBlue    = input.float(0.0, "Original blue now (0 = off)", group = "Calibration")
+tgtRed     = input.float(0.0, "Original red now (0 = off)", group = "Calibration")
+tgtCyan    = input.float(0.0, "Original cyan now (0 = off)", group = "Calibration")
+tgtMagenta = input.float(0.0, "Original magenta now (0 = off)", group = "Calibration")
+
+// ---- Lines ----
+float atrV = ta.atr(atrLen)
+[stTight, dirTight] = ta.supertrend(multTight, atrLen)
+[stWide,  dirWide ] = ta.supertrend(multWide,  atrLen)
+
+var float mg = na
+mg := na(mg[1]) ? close : mg[1] + (close - mg[1]) / (mgK * mgLen * math.pow(close / mg[1], 4))
+
+float slowMA = ta.ema(close, maLen)
+
+// ---- McGinley band state (hysteresis around the cyan line) ----
+var int mgState = 0
+int prevState = mgState
+if close > mg + mainBuf * atrV
+    mgState := 1
+else if close < mg - mainBuf * atrV
+    mgState := -1
+bool mBuy  = mgState == 1  and prevState != 1
+bool mSell = mgState == -1 and prevState != -1
+
+// ---- Supertrend flips ----
+float dT = ta.change(dirTight)
+float dW = ta.change(dirWide)
+bool tBuy  = dT < 0
+bool tSell = dT > 0
+bool wBuy  = dW < 0
+bool wSell = dW > 0
+
+// ---- Main signals (big Buy / Sell) ----
+bool buy = switch mainMode
+    "Tight ST flip" => tBuy
+    "Wide ST flip"  => wBuy
+    => mBuy
+bool sell = switch mainMode
+    "Tight ST flip" => tSell
+    "Wide ST flip"  => wSell
+    => mSell
+
+// ---- G-signals: main signal on a bar where both ST bands already agree ----
+bool bothUp = dirTight < 0 and dirWide < 0
+bool bothDn = dirTight > 0 and dirWide > 0
+bool gBuy  = buy  and bothUp
+bool gSell = sell and bothDn
+
+// ---- MGC: McGinley re-cross in the direction of the main state ----
+bool xUp = ta.crossover(close, mg)
+bool xDn = ta.crossunder(close, mg)
+bool bMgc = xUp and mgState == 1
+bool sMgc = xDn and mgState == -1
+
+// ---- Failed signals (hypothesis) ----
+var int   sellBar = na
+var float sellRef = na
+var int   buyBar  = na
+var float buyRef  = na
+var int   gBuyBar = na
+var float gBuyRef = na
+
+bool fsb  = false
+bool fbs  = false
+bool fgbs = false
+
+if not na(sellBar) and bar_index > sellBar and bar_index - sellBar <= failBars and close > sellRef
+    fsb := true
+    sellBar := na
+if not na(buyBar) and bar_index > buyBar and bar_index - buyBar <= failBars and close < buyRef
+    fbs := true
+    buyBar := na
+if not na(gBuyBar) and bar_index > gBuyBar and bar_index - gBuyBar <= failBars and close < gBuyRef
+    fgbs := true
+    gBuyBar := na
+
+if sell
+    sellBar := bar_index
+    sellRef := high
+if buy
+    buyBar := bar_index
+    buyRef := low
+if gBuy
+    gBuyBar := bar_index
+    gBuyRef := low
+
+// ---- Signal counters (compare against the original's count on the same bars) ----
+var int nBuy = 0
+var int nSell = 0
+var int nG = 0
+var int nMgc = 0
+var int nF = 0
+if buy
+    nBuy += 1
+if sell
+    nSell += 1
+if gBuy or gSell
+    nG += 1
+if bMgc or sMgc
+    nMgc += 1
+if fsb or fbs or fgbs
+    nF += 1
+
+// ---- Plots (width 1 so the original stays distinguishable when overlaid) ----
+plot(stTight, "Tight band (blue)", color = color.blue,    linewidth = 1, style = plot.style_stepline)
+plot(stWide,  "Wide band (red)",   color = color.red,     linewidth = 1, style = plot.style_stepline)
+plot(mg,      "McGinley (cyan)",   color = color.aqua,    linewidth = 1)
+plot(slowMA,  "Slow EMA (magenta)", color = color.fuchsia, linewidth = 1)
+
+plotshape(buy,   "Buy",    shape.labelup,   location.belowbar, #00e676,      text = "Buy",    textcolor = color.white, size = size.normal)
+plotshape(sell,  "Sell",   shape.labeldown, location.abovebar, color.red,    text = "Sell",   textcolor = color.white, size = size.normal)
+plotshape(gBuy,  "G-Buy",  shape.labelup,   location.belowbar, #4caf50,      text = "G-Buy",  textcolor = color.white, size = size.tiny)
+plotshape(gSell, "G-Sell", shape.labeldown, location.abovebar, #e53935,      text = "G-Sell", textcolor = color.white, size = size.tiny)
+plotshape(bMgc,  "B-MGC",  shape.labelup,   location.belowbar, #00c853,      text = "B-MGC",  textcolor = color.white, size = size.tiny)
+plotshape(sMgc,  "S-MGC",  shape.labeldown, location.abovebar, #ff1744,      text = "S-MGC",  textcolor = color.white, size = size.tiny)
+plotshape(fsb,   "FSB",    shape.labelup,   location.belowbar, color.orange, text = "FSB",    textcolor = color.black, size = size.tiny)
+plotshape(fbs,   "FBS",    shape.labeldown, location.abovebar, color.orange, text = "FBS",    textcolor = color.black, size = size.tiny)
+plotshape(fgbs,  "FGBS",   shape.labeldown, location.abovebar, color.orange, text = "FGBS",   textcolor = color.black, size = size.tiny)
+
+alertcondition(buy,   "Buy",    "Buy signal")
+alertcondition(sell,  "Sell",   "Sell signal")
+alertcondition(gBuy,  "G-Buy",  "G-Buy signal")
+alertcondition(gSell, "G-Sell", "G-Sell signal")
+
+// ---- Calibration table ----
+var table cal = table.new(position.bottom_left, 4, 6, border_width = 1)
+if barstate.islast
+    string[] names = array.from("Blue (tight)", "Red (wide)", "Cyan (McGinley)", "Magenta (EMA)")
+    float[]  mine  = array.from(stTight, stWide, mg, slowMA)
+    float[]  tgts  = array.from(tgtBlue, tgtRed, tgtCyan, tgtMagenta)
+    table.cell(cal, 0, 0, "Line",     text_color = color.white, bgcolor = color.new(color.gray, 20))
+    table.cell(cal, 1, 0, "Mine",     text_color = color.white, bgcolor = color.new(color.gray, 20))
+    table.cell(cal, 2, 0, "Original", text_color = color.white, bgcolor = color.new(color.gray, 20))
+    table.cell(cal, 3, 0, "Diff",     text_color = color.white, bgcolor = color.new(color.gray, 20))
+    for i = 0 to 3
+        float tg = array.get(tgts, i)
+        float mv = array.get(mine, i)
+        table.cell(cal, 0, i + 1, array.get(names, i), text_color = color.white, bgcolor = color.new(color.gray, 40))
+        table.cell(cal, 1, i + 1, str.tostring(mv, "#.00"), text_color = color.white, bgcolor = color.new(color.gray, 40))
+        table.cell(cal, 2, i + 1, tg == 0 ? "-" : str.tostring(tg, "#.00"), text_color = color.white, bgcolor = color.new(color.gray, 40))
+        table.cell(cal, 3, i + 1, tg == 0 ? "-" : str.tostring(mv - tg, "#.00"), text_color = color.white, bgcolor = color.new(color.gray, 40))
+    table.cell(cal, 0, 5, "Counts", text_color = color.white, bgcolor = color.new(color.gray, 20))
+    table.cell(cal, 1, 5, "Buy " + str.tostring(nBuy) + " Sell " + str.tostring(nSell) + " G " + str.tostring(nG) + " MGC " + str.tostring(nMgc) + " F " + str.tostring(nF), text_color = color.white, bgcolor = color.new(color.gray, 20))
